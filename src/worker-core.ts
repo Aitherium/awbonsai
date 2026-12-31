@@ -316,6 +316,7 @@ interface PendingGenerate {
   resolve: (r: GenerateResult) => void;
   reject: (e: Error) => void;
   handlers: GenerateHandlers;
+  cleanup?: () => void;
 }
 
 export interface WorkerBridge {
@@ -342,6 +343,7 @@ export function createWorkerBridge(
   deps?: { onEvent?: (msg: WorkerResponse) => void },
 ): WorkerBridge {
   let deviceLost: string | null = null;
+  let terminated = false;
   let pendingLoad: {
     resolve: () => void;
     reject: (e: Error) => void;
@@ -350,8 +352,17 @@ export function createWorkerBridge(
   let pendingGenerate: PendingGenerate | null = null;
 
   function failPending(e: Error): void {
-    if (pendingLoad) { pendingLoad.reject(e); pendingLoad = null; }
-    if (pendingGenerate) { pendingGenerate.reject(e); pendingGenerate = null; }
+    if (pendingLoad) {
+      const p = pendingLoad;
+      pendingLoad = null;
+      p.reject(e);
+    }
+    if (pendingGenerate) {
+      const p = pendingGenerate;
+      pendingGenerate = null;
+      p.cleanup?.();
+      p.reject(e);
+    }
   }
 
   worker.addEventListener('message', (e) => {
@@ -363,7 +374,11 @@ export function createWorkerBridge(
         pendingGenerate?.handlers.onProgress?.({ progress: msg.progress, file: msg.file });
         break;
       case 'ready':
-        if (pendingLoad) { pendingLoad.resolve(); pendingLoad = null; }
+        if (pendingLoad) {
+          const p = pendingLoad;
+          pendingLoad = null;
+          p.resolve();
+        }
         break;
       case 'token':
         if (msg.channel === 'thinking') {
@@ -380,12 +395,14 @@ export function createWorkerBridge(
         break;
       case 'done':
         if (pendingGenerate) {
-          pendingGenerate.resolve({
+          const p = pendingGenerate;
+          pendingGenerate = null;
+          p.cleanup?.();
+          p.resolve({
             text: msg.text,
             reasoning: msg.reasoning,
             tokensPerSecond: msg.tokensPerSecond,
           });
-          pendingGenerate = null;
         }
         break;
       case 'error':
@@ -409,6 +426,9 @@ export function createWorkerBridge(
     },
 
     async load(modelId: string, onProgress?: (p: { progress?: number; file?: string }) => void): Promise<void> {
+      if (terminated) {
+        throw new Error('awbonsai: worker bridge has been terminated');
+      }
       if (deviceLost) {
         throw new DeviceLostError(`refusing to load — the GPU device was already lost (${deviceLost})`);
       }
@@ -422,6 +442,9 @@ export function createWorkerBridge(
     },
 
     generate(messages: ChatMessage[], opts: BridgeGenerateOptions = {}): Promise<GenerateResult> {
+      if (terminated) {
+        return Promise.reject(new Error('awbonsai: worker bridge has been terminated'));
+      }
       if (deviceLost) {
         return Promise.reject(
           new DeviceLostError(`refusing to generate — the GPU device was already lost (${deviceLost})`),
@@ -430,15 +453,27 @@ export function createWorkerBridge(
       if (pendingLoad || pendingGenerate) {
         return Promise.reject(new Error('awbonsai: a load or generate is already in flight'));
       }
+      if (opts.signal?.aborted) {
+        return Promise.reject(new GenerationAbortedError('generation aborted by the caller'));
+      }
       return new Promise<GenerateResult>((resolve, reject) => {
+        const signal = opts.signal;
         const onAbort = () => {
           worker.postMessage({ type: 'interrupt' });
-          if (pendingGenerate) { pendingGenerate = null; }
+          if (pendingGenerate) {
+            const p = pendingGenerate;
+            pendingGenerate = null;
+            p.cleanup?.();
+          }
           reject(new GenerationAbortedError('generation aborted by the caller'));
         };
+        const cleanup = signal
+          ? () => { signal.removeEventListener('abort', onAbort); }
+          : undefined;
         pendingGenerate = {
           resolve,
           reject,
+          cleanup,
           handlers: {
             onToken: opts.onToken,
             onThinking: opts.onThinking,
@@ -447,9 +482,8 @@ export function createWorkerBridge(
             onImage: opts.onImage,
           },
         };
-        if (opts.signal) {
-          if (opts.signal.aborted) { onAbort(); return; }
-          opts.signal.addEventListener('abort', onAbort, { once: true });
+        if (signal) {
+          signal.addEventListener('abort', onAbort, { once: true });
         }
         worker.postMessage({
           type: 'generate',
@@ -467,10 +501,14 @@ export function createWorkerBridge(
     },
 
     interrupt(): void {
+      if (terminated) return;
       worker.postMessage({ type: 'interrupt' });
     },
 
     terminate(): void {
+      if (terminated) return;
+      terminated = true;
+      failPending(new Error('awbonsai: worker bridge terminated'));
       worker.terminate?.();
     },
   };

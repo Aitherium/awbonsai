@@ -39,6 +39,14 @@ export class ModelNotFoundError extends Error {
   }
 }
 
+/** The model exists in the catalogue for self-hosting, but the pinned browser engine cannot run it. */
+export class ModelUnsupportedInBrowserError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ModelUnsupportedInBrowserError';
+  }
+}
+
 /**
  * The GPU device was torn away (a TDR display-driver reset on Windows is the
  * overwhelmingly common cause). Never retry automatically: a retry re-arms the

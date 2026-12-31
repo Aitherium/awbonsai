@@ -45,6 +45,7 @@ import {
   ConsentRequiredError,
   BrowserRequiredError,
   ModelNotFoundError,
+  ModelUnsupportedInBrowserError,
   SurfaceRefusedError,
   DeviceLostError,
   GenerationAbortedError,
@@ -411,7 +412,7 @@ test('loader: no consent -> ConsentRequiredError, before any spawn', async () =>
   try {
     await assert.rejects(loadModel('bonsai-1.7b'), ConsentRequiredError);
   } finally {
-    configureAwbonsai({ storage: null });
+    configureAwbonsai({ storage: null, surfaceRule: null });
   }
 });
 
@@ -483,4 +484,73 @@ test('catalogue: a fork-only model names its runtime', () => {
     // omits it; both are the same fact (BCP002 normalises them the same way).
     else assert.equal(m.serverRuntime ?? 'llama.cpp', 'llama.cpp', m.id);
   }
+});
+
+test('consent: deniedPaths match case-insensitively and IPv6 hosts parse cleanly', () => {
+  assert.ok(bonsaiSurfaceRefusal('aitherium.com', '/Blog'));
+  assert.ok(bonsaiSurfaceRefusal('aitherium.com', '/DOCS/getting-started'));
+  assert.equal(matchesPathPrefix('/Blog/post', '/blog'), true);
+  assert.equal(matchesPathPrefix('/Blogging-App', '/blog'), false);
+  configureAwbonsai({ allowedHosts: ['[::1]', 'localhost'] });
+  try {
+    assert.equal(isBonsaiSurfaceAllowed('[::1]:8080', '/app'), true);
+    assert.ok(bonsaiSurfaceRefusal('[::1]:8080', '/blog/entry'));
+  } finally {
+    configureAwbonsai({ allowedHosts: ['aitherium.com', 'www.aitherium.com', 'desktop.aitherium.com', 'spaces.aitherium.com', 'app.aitherium.com', 'localhost', '127.0.0.1', 'elodineofficial.github.io', 'wizzense.github.io'] });
+  }
+});
+
+test('loader: browser:false model is refused on default pinned engine before download', async () => {
+  configureAwbonsai({ storage: null, surfaceRule: () => null });
+  try {
+    await assert.rejects(
+      loadModel('bonsai2-4b', { consent: true }),
+      (e) => e instanceof ModelUnsupportedInBrowserError && /llama\.cpp-prism/.test(e.message),
+    );
+    // Custom engine URL bypasses the default-pin restriction (self-hosted newer engine).
+    await assert.rejects(
+      loadModel('bonsai2-4b', { consent: true, workerScriptUrl: 'https://example.com/newer-engine.js' }),
+      BrowserRequiredError,
+    );
+  } finally {
+    configureAwbonsai({ storage: null, surfaceRule: null });
+  }
+});
+
+test('bridge: AbortSignal listener is removed after normal settlement and pre-aborted signal posts no interrupt', async () => {
+  const worker = makeFakeWorker();
+  const bridge = createWorkerBridge(worker);
+  await bridge.load('bonsai-1.7b');
+
+  // Pre-aborted signal rejects without sending generate or interrupt.
+  const preAborted = new AbortController();
+  preAborted.abort();
+  await assert.rejects(
+    bridge.generate([{ role: 'user', content: 'skip' }], { signal: preAborted.signal }),
+    GenerationAbortedError,
+  );
+  assert.equal(worker.posted.filter((m) => m.type === 'interrupt').length, 0);
+  assert.equal(worker.posted.filter((m) => m.type === 'generate').length, 0);
+
+  // Completed turn detaches abort listener so aborting later does not interrupt subsequent work.
+  const ac = new AbortController();
+  const p = bridge.generate([{ role: 'user', content: 'hi' }], { signal: ac.signal });
+  worker.emit({ type: 'done', text: 'ok' });
+  assert.equal((await p).text, 'ok');
+  ac.abort();
+  assert.equal(worker.posted.filter((m) => m.type === 'interrupt').length, 0);
+});
+
+test('bridge: terminate rejects pending operations and blocks subsequent calls', async () => {
+  const worker = makeFakeWorker({ autoReady: false });
+  const bridge = createWorkerBridge(worker);
+  const pending = bridge.load('bonsai-1.7b');
+  bridge.terminate();
+  await assert.rejects(pending, /terminated/);
+  assert.equal(worker.terminated, true);
+  await assert.rejects(bridge.load('bonsai-1.7b'), /terminated/);
+  await assert.rejects(bridge.generate([{ role: 'user', content: 'after' }]), /terminated/);
+  const countBefore = worker.posted.length;
+  bridge.interrupt();
+  assert.equal(worker.posted.length, countBefore, 'interrupt after terminate is a no-op');
 });

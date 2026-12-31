@@ -32,6 +32,7 @@ import {
   BrowserRequiredError,
   ConsentRequiredError,
   ModelNotFoundError,
+  ModelUnsupportedInBrowserError,
   SurfaceRefusedError,
   WorkerIntegrityError,
 } from './errors.js';
@@ -44,6 +45,7 @@ import {
 } from './models.js';
 import { currentSurfaceRefusal, readBonsaiConsent, setConsentSettings, type ConsentStorage } from './consent.js';
 import {
+  DEFAULT_WORKER_SCRIPT_URL,
   createWorkerBridge,
   getWorkerScriptUrl,
   setWorkerScriptUrl,
@@ -155,6 +157,13 @@ export async function loadModel(
   if (!model) {
     throw new ModelNotFoundError(
       `unknown model id '${modelId}' — known ids: ${BONSAI_MODELS.map((m) => m.id).join(', ')}`,
+    );
+  }
+  const effectiveWorkerUrl = opts.workerScriptUrl ?? getWorkerScriptUrl();
+  if (model.browser === false && effectiveWorkerUrl === DEFAULT_WORKER_SCRIPT_URL) {
+    throw new ModelUnsupportedInBrowserError(
+      `model '${model.id}' is not runnable on the default pinned browser engine ` +
+      `(self-host with ${model.serverRuntime ?? 'llama.cpp'}, or supply a compatible workerScriptUrl)`,
     );
   }
 
