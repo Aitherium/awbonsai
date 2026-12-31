@@ -132,10 +132,22 @@ function defaultStorage(): ConsentStorage | null {
   return null;
 }
 
-/** Segment-boundary prefix match, so `/blogging-app` is not caught by `/blog`. */
+/** Segment-boundary prefix match (case-insensitive), so `/blogging-app` is not caught by `/blog` while `/Blog/post` is. */
 export function matchesPathPrefix(pathname: string, prefix: string): boolean {
-  if (pathname === prefix) return true;
-  return pathname.startsWith(prefix + '/');
+  const p = pathname.toLowerCase();
+  const pre = prefix.toLowerCase();
+  if (p === pre) return true;
+  return p.startsWith(pre + '/');
+}
+
+function normalizeHost(host: string): string {
+  const raw = (host || '').trim().toLowerCase();
+  if (!raw) return '';
+  if (raw.startsWith('[')) {
+    const end = raw.indexOf(']');
+    return end > 0 ? raw.slice(0, end + 1) : raw;
+  }
+  return raw.split(':')[0];
 }
 
 /**
@@ -148,7 +160,7 @@ export function bonsaiSurfaceRefusal(host: string, pathname: string): string | n
     // The caller owns the gate; their verdict is final.
     return settings.surfaceRule(host, pathname);
   }
-  const h = (host || '').toLowerCase().split(':')[0];
+  const h = normalizeHost(host);
   if (!h) return 'The in-browser model is not available on this surface.';
   if (!settings.allowedHosts.includes(h)) {
     return `The in-browser model runs on configured surfaces only — not on ${h}. Add it via configureAwbonsai({ allowedHosts }) if this is an app surface.`;
