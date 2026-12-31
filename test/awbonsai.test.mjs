@@ -509,7 +509,7 @@ test('loader: browser:false model is refused on default pinned engine before dow
     );
     // Custom engine URL bypasses the default-pin restriction (self-hosted newer engine).
     await assert.rejects(
-      loadModel('bonsai2-4b', { consent: true, workerScriptUrl: 'https://example.test/newer-engine.js' }),
+      loadModel('bonsai2-4b', { consent: true, workerScriptUrl: 'https://example.com/newer-engine.js' }),
       BrowserRequiredError,
     );
   } finally {
